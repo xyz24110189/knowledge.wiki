@@ -584,7 +584,7 @@ lrwxr-xr-x  1 conezxy  staff    10  9  9 16:37 d57a052c.0 -> KoalCa.pem
 
 === 复杂请求的测试 ===
 * 在Chrome中使用开发者模式，复制HTTP请求头
-[[文件:Chrome_HttpHeader_Copy.jpg]]
+![https://github.com/xyz24110189/knowledge/blob/master/wiki资源/image/Chrome_HttpHeader_Copy.jpg](resource)
 
 * 将请求头保存到文件xxxx.header中（注意文件的格式要选择DOS格式，也即\r\n的换行模式），然后通过cat和s_client来发送
 
