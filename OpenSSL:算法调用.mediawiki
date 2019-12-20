@@ -1,0 +1,608 @@
+== 全局算法初始化 ==
+OpenSSL中所有的对称和摘要算法都需要进行全局初始化，方法如下
+<source lang="c">
+	OpenSSL_add_all_algorithms();
+</source>
+如果不经过初始化就调用了加密或摘要相关的EVP接口，则会返回错误。
+
+== 对称算法 ==
+<source lang="c">
+static int OpenSSL_Cipher(const char *ciphername, int dir, 
+			  const unsigned char *aKey, const unsigned char *iVec,
+			  const unsigned char *in, int inlen,
+			  unsigned char *out, int *poutlen)
+{
+	int rv = 0, n = 0, tmplen = 0;
+	char szErr[1024];
+
+	const EVP_CIPHER *cipher = NULL;
+	EVP_CIPHER_CTX ctx;
+
+	/* 初始化加密调用的上下文 */	
+	EVP_CIPHER_CTX_init(&ctx);
+
+	/* 根据名称（如des-cbc，或rc4）获取CIPHER对象，OpenSSL支持的算法名称可以用openssl enc -h命令列出 */	
+	cipher = EVP_get_cipherbyname(ciphername);
+	if (NULL == cipher) {
+		fprintf( stderr, "OpenSSL_Cipher: Cipher for %s is NULL\n", ciphername );
+
+		rv = -1;
+		goto err;
+	}
+
+	/**
+	 * 初始化算法：设置对称算法的密钥，IV，以及加解密标志位dir
+	 * 如果使用Engine，此时会调用其实现的EVP_CIPHER->init回调函数
+	 */
+	if (!EVP_CipherInit_ex(&ctx, cipher, NULL, aKey, iVec, dir)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_CipherInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -2;
+		goto err;
+	}
+
+	/**
+	 * 对数据进行加/解密运算（如果使用Engine，此时会调用其实现的EVP_CIPHER->do_cipher回调函数）
+	 * 对于连续数据流，CipherUpdate一般会被调用多次
+	 */
+	if (!EVP_CipherUpdate(&ctx, out, poutlen, in, inlen)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_CipherInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -3;
+    		goto err;
+	}
+
+	/**
+	 * 输出最后一块数据结果（块加密时，数据将被padding到block长度的整数倍，因此会产生额外的最后一段数据）
+	 * 注意：如果使用Engine，此时会触发其实现的EVP_CIPHER->do_cipher，而不是EVP_CIPHER->cleanup
+	 *       这点上与EVP_DigestFinal/EVP_SignFinal/EVP_VerifyFinal是完全不同的
+	 */	
+	if (!EVP_CipherFinal(&ctx, out + *poutlen, &tmplen)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_CipherInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -4;
+    		goto err;
+	}
+
+	*poutlen += tmplen;
+	
+err:	
+	/* 释放上下文（如果使用Engine，此时会调用其实现的EVP_CIPHER->cleanup回调函数） */	
+	EVP_CIPHER_CTX_cleanup(&ctx);
+
+	return rv;
+}
+</source>
+
+== 摘要算法 ==
+
+<source lang="c">
+static int OpenSSL_Digest(	const char *digestname, 
+							const unsigned char *in, int inlen,
+							unsigned char *out, unsigned int *poutlen)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	EVP_MD_CTX ctx;
+	const EVP_MD *md = NULL;
+	
+	/* 初始化摘要计算上下文 */
+	EVP_MD_CTX_init(&ctx);
+	
+	/* 根据摘要算法名称（如md5，sha1）获取摘要对象，使用openssl dgst -h命令可以查看支持的摘要算法名） */
+	md = EVP_get_digestbyname(digestname);
+	if (NULL == md) {
+		fprintf( stderr, "OpenSSL_Digest: Digest for %s is NULL\n", digestname );
+
+		rv = -1;
+		goto err;
+	}
+	 
+	/* 初始化摘要算法（如果使用Engine，此时会触发其实现的EVP_MD->init回调函数） */
+	if (!EVP_DigestInit(&ctx, md)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_DigestInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -3;
+		goto err;
+	}
+
+	/**
+	 * 计算摘要（如果使用Engine，此时会触发其实现的EVP_MD->update回调函数）
+	 * 对于连续的数据流，EVP_DigestUpdate一般会被调用多次 
+	 */
+	if (!EVP_DigestUpdate(&ctx, in, inlen)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_DigestUpdate failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -4;
+    		goto err;
+	}
+        
+	/* 输出摘要计算结果（如果使用Engine，此时会触发其实现的EVP_MD->cleanup回调函数） */
+	if (!EVP_DigestFinal(&ctx, out, poutlen)) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Cipher: EVP_DigestFinal failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -5;
+    		goto err;
+	}
+
+err:	
+	/* 释放摘要计算上下文 */
+	EVP_MD_CTX_cleanup(&ctx);
+
+	return rv;
+}
+</source>
+== 签名/验签（包括RSA和ECDSA算法） ==
+<source lang="c">
+
+static int OpenSSL_Sign(EVP_PKEY *pPriKey, 
+			unsigned char *data, int data_cb, 
+			unsigned char* sign, unsigned int *psign_cb	)
+{
+	const EVP_MD *md = NULL;
+	EVP_MD_CTX md_sign_ctx;
+	int nRet = 0, n = 0;
+	char szErr[1024];
+
+	//根据密钥类型选择摘要算法
+	switch (pPriKey->type) {
+	case EVP_PKEY_EC:
+		md = EVP_ecdsa();
+		break;
+	default:
+		md = EVP_sha1();
+		break;
+	}
+	
+	//摘要上下文初始化
+	if( !EVP_SignInit ( &md_sign_ctx, md ) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+		fprintf( stderr, "OpenSSL_Sign: EVP_SignInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -1;
+		goto sign_ret;
+	}
+
+	//签名所需的摘要计算，如果有多段数据，可以多次调用EVP_SignUpdate
+	if( ! EVP_SignUpdate(&md_sign_ctx, data, data_cb) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr,"OpenSSL_Sign: EVP_SignUpdate failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -2;
+		goto sign_ret;
+	}
+
+	//计算签名
+	if( !EVP_SignFinal (&md_sign_ctx, 
+			sign, 
+			psign_cb, 
+			pPriKey ) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr,"OpenSSL_Sign: EVP_SignFinal failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -3;
+		goto sign_ret;
+	}
+
+sign_ret:
+	if( !EVP_MD_CTX_cleanup(&md_sign_ctx) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+		fprintf( stderr,"OpenSSL_Sign: EVP_ctx_cleanup failed: \nopenssl return %d, %s\n", n, szErr );
+	}
+	
+	return nRet;
+}
+
+static int OpenSSL_Verify(EVP_PKEY *pPubKey, 
+			  unsigned char *data, int data_cb, 
+			  unsigned char* sign, unsigned int sign_cb	)
+{
+	const EVP_MD *md = NULL;
+	EVP_MD_CTX md_sign_ctx, md_verify_ctx;
+	int nRet = 0, n = 0;
+	char szErr[1024];
+
+	//根据密钥类型选择摘要算法
+	switch (pPubKey->type) {
+	case EVP_PKEY_EC:
+		md = EVP_ecdsa();
+		break;
+	default:
+		md = EVP_sha1();
+		break;
+	}
+	
+	//摘要上下文初始化
+	if( !EVP_VerifyInit( &md_verify_ctx, md ) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Verify: EVP_VerifyInit failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -4;
+		goto verify_ret;
+	}
+
+	//验签所需的摘要计算，如果有多段数据，可以多次调用EVP_VerifyUpdate
+	if( !EVP_VerifyUpdate(&md_verify_ctx, data, data_cb) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Verify: EVP_VerifyUpdate failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -5;
+		goto verify_ret;
+	}
+
+	//验证签名
+	if( !EVP_VerifyFinal(&md_verify_ctx, sign, sign_cb, pPubKey) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_Verify: EVP_VerifyFinal failed: \nopenssl return %d, %s\n", n, szErr );
+
+		nRet = -6;
+		goto verify_ret;
+	}
+	
+verify_ret:
+	if( !EVP_MD_CTX_cleanup(&md_verify_ctx) ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+		fprintf( stderr, "OpenSSL_Verify: EVP_ctx_cleanup failed: \nopenssl return %d, %s\n", n, szErr );
+	}
+	
+	return nRet;
+}
+
+</source>
+
+== 公钥解密/私钥解密（RSA算法） ==
+<source lang="c">
+
+int OpenSSL_EncryptEx(EVP_PKEY *pPubKey,
+			const unsigned char *data, int data_cb, 
+			unsigned char* enc, unsigned int *penc_cb)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	rv = EVP_PKEY_encrypt(enc, data, data_cb, pPubKey);
+	if (rv <= 0) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+		fprintf( stderr, "OpenSSL_Encrypt: EVP_PKEY_encrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = n;
+		goto enc_ret;
+	}
+
+	if (*penc_cb) {
+		*penc_cb = rv;
+	}
+
+	rv = 0;
+
+enc_ret:
+	return rv;
+}
+
+int OpenSSL_DecryptEx(EVP_PKEY *pPriKey,
+			unsigned char *enc, unsigned int enc_cb,
+			unsigned char *data, unsigned int *pdata_cb) 
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	rv = EVP_PKEY_decrypt(data, enc, enc_cb, pPriKey);
+	if (rv <= 0) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+		fprintf( stderr, "OpenSSL_Decrypt: EVP_PKEY_decrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = n;
+		goto enc_ret;
+	}
+
+	if (*pdata_cb) {
+		*pdata_cb = rv;
+	}
+
+	rv = 0;
+
+enc_ret:
+	return rv;
+}
+</source>
+
+== PKCS7签名/验签（RSA和ECDSA算法） ==
+<source lang="c">
+void TestPKCS7Sign(EVP_PKEY *pPriKey, X509 *x)
+{
+	int rv = 0;
+	char szErr[1024] = {0};
+
+	unsigned char data[32] = {0};
+	unsigned int data_cb = sizeof(data);
+	unsigned char sig[8192] = {0};
+	unsigned int sig_len = sizeof(sig);
+	unsigned char *p = NULL;
+
+	PKCS7 *p7 = NULL;
+	BIO *in = BIO_new_mem_buf(data, data_cb);
+
+	RAND_pseudo_bytes(data, data_cb);
+	BIO_dump_fp(stdout, data, data_cb);
+
+	p7 = PKCS7_sign(x, pPriKey, NULL, in, PKCS7_BINARY);
+	if (NULL == p7) {
+		rv  = ERR_get_error();
+		ERR_error_string(rv, szErr);
+		fprintf( stderr, "TestPKCS7Sign: PKCS7_sign failed: \nopenssl return %d, %s\n", rv, szErr );
+
+		rv = -1;
+		goto err;
+	}
+
+	p = sig;
+	sig_len = i2d_PKCS7(p7, &p);
+
+	BIO_dump_fp(stdout, sig, sig_len);
+
+	BIO_reset(in);
+
+	//只验证签名，不验证证书
+	if (!PKCS7_verify(p7, NULL, NULL, in, NULL, PKCS7_BINARY|PKCS7_NOVERIFY)) {
+		rv  = ERR_get_error();
+		ERR_error_string(rv, szErr);
+		fprintf( stderr, "TestPKCS7Sign: PKCS7_verify failed: \nopenssl return %d, %s\n", rv, szErr );
+
+		rv = -1;
+		goto err;
+	}
+
+err:
+	if (p7) {
+		PKCS7_free(p7);
+		p7 = NULL;
+	}
+
+	if (in) {
+		BIO_free(in);
+		in = NULL;
+	}
+}
+</source>
+
+== PKCS7数字信封加密/解密（RSA算法） ==
+<source lang="c">
+void TestPKCS7Enc(EVP_PKEY *pPriKey, X509 *x)
+{
+	int rv = 0;
+	char szErr[1024] = {0};
+
+	STACK_OF(X509) *certs = sk_X509_new_null();
+	unsigned char data[32] = {0};
+	unsigned int data_cb = sizeof(data);
+	unsigned char enc[8192] = {0};
+	unsigned int enc_len = sizeof(enc);
+
+	unsigned int dec_len = sizeof(enc);
+	unsigned char *p = NULL;
+
+	PKCS7 *p7 = NULL;
+	BIO *in = BIO_new_mem_buf(data, data_cb);
+	BIO *out = BIO_new(BIO_s_mem());
+
+	RAND_pseudo_bytes(data, data_cb);
+	BIO_dump_fp(stdout, data, data_cb);
+
+	sk_X509_push(certs, x);
+	p7 = PKCS7_encrypt(certs, in, EVP_des_cbc(), PKCS7_BINARY);
+	if (NULL == p7) {
+		rv  = ERR_get_error();
+		ERR_error_string(rv, szErr);
+		fprintf( stderr, "TestPKCS7Enc: PKCS7_encrypt failed: \nopenssl return %d, %s\n", rv, szErr );
+
+		rv = -1;
+		goto err;
+	}
+
+	p = enc;
+	enc_len = i2d_PKCS7(p7, &p);
+
+	BIO_dump_fp(stdout, enc, enc_len);
+
+	if (!PKCS7_decrypt(p7, pPriKey, x, out, PKCS7_BINARY)) {
+		rv  = ERR_get_error();
+		ERR_error_string(rv, szErr);
+		fprintf( stderr, "TestPKCS7Enc: PKCS7_decrypt failed: \nopenssl return %d, %s\n", rv, szErr );
+
+		rv = -1;
+		goto err;
+	}
+
+	p = NULL;
+	dec_len = BIO_get_mem_data(out, &p);
+	BIO_dump_fp(stdout, p, dec_len);
+
+err:
+	if (p7) {
+		PKCS7_free(p7);
+		p7 = NULL;
+	}
+
+	if (in) {
+		BIO_free(in);
+		in = NULL;
+	}
+
+	if (out) {
+		BIO_free(out);
+		in = NULL;
+	}
+
+	if (certs) {
+		sk_X509_free(certs);
+		certs = NULL;
+	}
+}
+</source>
+
+== 底层的RSA算法调用 ==
+<source lang="c">
+static int OpenSSL_PubEnc(EVP_PKEY *pPubKey, 
+			  unsigned char *data, int data_cb, 
+			  unsigned char* edata, int *pedata_cb, 
+			  int padding	)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	if( data_cb > RSA_size(pPubKey->pkey.rsa) ) {
+		fprintf( stderr, "OpenSSL_PubEnc: Input Data is too long\n" );
+		
+		rv = -1;
+		goto err;
+	}
+	
+	*pedata_cb = RSA_public_encrypt( data_cb, data, edata, pPubKey->pkey.rsa, padding ); 
+	if( *pedata_cb < 0 ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_PubEnc: RSA_public_encrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -2;
+		goto err;
+	}
+
+err:	
+
+	return rv;
+}
+
+static int OpenSSL_PriEnc(EVP_PKEY *pPriKey, 
+			  unsigned char *data, int data_cb, 
+			  unsigned char* edata, int *pedata_cb, 
+			  int padding	)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	if( data_cb > RSA_size(pPriKey->pkey.rsa) ) {
+		fprintf( stderr, "OpenSSL_PriEnc: Input Data is too long\n" );
+		
+		rv = -1;
+		goto err;
+	}
+	
+	*pedata_cb = RSA_private_encrypt( data_cb, data, edata, pPriKey->pkey.rsa, padding ); 
+	if( *pedata_cb < 0 ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_PriEnc: RSA_private_encrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -2;
+		goto err;
+	}
+
+err:	
+
+	return rv;
+}
+
+static int OpenSSL_PubDec(EVP_PKEY *pPubKey, 
+			  unsigned char *edata, int edata_cb, 
+			  unsigned char* data, int *pdata_cb, 
+			  int padding	)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	if( edata_cb > RSA_size(pPubKey->pkey.rsa) ) {
+		fprintf( stderr, "OpenSSL_PubDec: Input Data is too long\n" );
+		
+		rv = -1;
+		goto err;
+	}
+	
+	*pdata_cb = RSA_public_decrypt( edata_cb, edata, data, pPubKey->pkey.rsa, padding ); 
+	if( *pdata_cb < 0 ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_PubDec: RSA_public_decrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -2;
+		goto err;
+	}
+
+err:	
+
+	return rv;
+}
+
+
+static int OpenSSL_PriDec(EVP_PKEY *pPriKey, 
+			  unsigned char *edata, int edata_cb, 
+			  unsigned char* data, int *pdata_cb, 
+			  int padding	)
+{
+	int rv = 0, n = 0;
+	char szErr[1024];
+
+	if( edata_cb > RSA_size(pPriKey->pkey.rsa) ) {
+		fprintf( stderr, "pridec: Input Data is too long\n" );
+		
+		rv = -1;
+		goto err;
+	}
+
+	*pdata_cb = RSA_private_decrypt( edata_cb, edata, data, pPriKey->pkey.rsa, padding ); 
+	if( *pdata_cb < 0 ) {
+		n  = ERR_get_error();
+		ERR_error_string( n, szErr );
+
+		fprintf( stderr, "OpenSSL_PriDec: RSA_private_decrypt failed: \nopenssl return %d, %s\n", n, szErr );
+
+		rv = -2;
+		goto err;
+	}
+
+err:	
+
+	return rv;
+}
+
+</source>
+
+
+----
+[[Category:OpenSSL-DEV]]
