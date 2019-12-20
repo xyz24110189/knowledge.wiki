@@ -1,0 +1,214 @@
+== 缓冲区打印 ==
+* OpenSSL中大量使用BIO来处理输出，stdout对应的BIO可以用下面这1行代码构造
+ BIO* out = BIO_new_fp(stdout, BIO_NOCLOSE);
+
+* 以下四个是OpenSSL内置的16进制缓冲区打印函数，前两个基于BIO，后两个基于文件指针
+<source lang="c">
+int BIO_dump(BIO *bp, const char *s, int len);
+int BIO_dump_indent(BIO *bp, const char *s, int len, int indent);
+int BIO_dump_fp(FILE *fp, const char *s, int len);
+int BIO_dump_indent_fp(FILE *fp, const char *s, int len, int indent);
+</source>
+
+== 16进制字符串/字节数组/BIGNUM的转换 ==
+* HEX形式的字符串与字节数组互转（对应openssl/x509v3.h）
+ unsigned char *string_to_hex(const char *str, long *len);
+ char *hex_to_string(const unsigned char *buffer, long len);
+
+* BIGNUM与字节数组互转（对应openssl/bn.h）
+ BIGNUM *BN_bin2bn(const unsigned char *s, int len, BIGNUM *ret);
+ int BN_bn2bin(const BIGNUM *a, unsigned char *to);
+
+== 产生随机数据 ==
+* 伪随机数（比较快）
+ int RAND_pseudo_bytes(unsigned char *buf, int num);
+* 依赖系统硬件的随机数
+ int RAND_bytes(unsigned char *buf, int num);
+* 对应BIGNUM的随机数填充
+ int BN_rand_range(BIGNUM *r, const BIGNUM *range)
+ int BN_pseudo_rand_range(BIGNUM *r, const BIGNUM *range)
+
+== 错误处理 ==
+* 简单的打印错误的话，使用这两个函数就足够了
+ void ERR_print_errors_fp(FILE *fp);
+ void ERR_print_errors(BIO *bp);
+
+* 如果需要获取错误及描述，则可以采用如下方式
+ char szErr[256] = {0};
+ unsigned long e  = ERR_get_error();
+ ERR_error_string_n(e, szErr, sizeof(szErr));
+
+* 如果需要获取更详细错误堆栈，则可以采用如下方式
+<pre>
+//声明一个回调函数，将错误堆栈中的每行都记录到一个string中
+static int saveErrorString(const char *str, size_t len, void *p)
+{
+    std::string *s = (std::string*)(p);
+    
+    if (s) {
+        //注意str自带回车符，需要的话在这里处理一下
+        *s += str;
+    }
+
+    return 1;
+}
+
+int myTest()
+{
+    ...
+    if (err ...) {
+        std::string errString;
+
+        //调用回调函数，记录错误堆栈
+        ERR_print_errors_cb(saveErrorString, &errString);
+
+        BIO_printf(err, "%s", errString.c_str());
+    }
+    ...
+}
+</pre>
+
+
+OpenSSL采用了错误码+错误描述的方式进行错误记录和处理。
+错误码由三部分组成——
+* LIB
+* FUNC
+* REASON
+对应的错误相关操作函数如下：
+<source lang="c">
+/* 获取错误码 */
+unsigned long ERR_get_error(void);
+
+/* 解析错误码中的分段值 */
+#define ERR_GET_LIB(l)		(int)((((unsigned long)l)>>24L)&0xffL)
+#define ERR_GET_FUNC(l)		(int)((((unsigned long)l)>>12L)&0xfffL)
+#define ERR_GET_REASON(l)	(int)((l)&0xfffL)
+
+/* 获取错误码对应的文字描述 */
+const char *ERR_lib_error_string(unsigned long e);
+const char *ERR_func_error_string(unsigned long e);
+const char *ERR_reason_error_string(unsigned long e);
+</source>
+注意：为了降低内存消耗，OpenSSL默认不加载错误描述的字符串资源。必须在初始化OpenSSL环境时用
+<source lang="c">
+void ERR_load_crypto_strings(void);
+</source>
+进行显式初始化。
+如果是在自己实现的Engine中定义了错误描述，也必须在engine初始化时，调用ERR相关函数进行注册，如：
+<source lang="c">
+void ERR_load_SM2_strings(void)
+{
+	if (SM2_lib_error_code == 0) {
+		SM2_lib_error_code = ERR_get_next_error_library();
+	}
+
+	if (SM2_error_init) {
+		SM2_error_init = 0;
+#ifndef OPENSSL_NO_ERR
+		ERR_load_strings(SM2_lib_error_code, SM2_str_functs);
+		ERR_load_strings(SM2_lib_error_code, SM2_str_reasons);
+#endif
+
+#ifdef SM2_LIB_NAME
+		SM2_lib_name->error = ERR_PACK(SM2_lib_error_code,0,0);
+		ERR_load_strings(0,SM2_lib_name);
+#endif
+	}
+}
+</source>
+
+== 内存管理函数 XXX_new/XXX_free  ==
+OpenSSL中有大量的数据结构，尤其是X509规范相关的众多ASN.1结构，很多结构中都含有指向子结构的指针和引用计数器，
+
+因此，不能简单地使用malloc和free来进行内存分配和释放。
+
+为此，OpenSSL提供了大量的XXX_new和XXX_free函数，以对应每个特殊结构的内存分配和释放，
+
+例如对应X509结构，其分配和释放函数为X509_new和X509_free，同时还提供了X509_dup函数完成X509结构的复制。
+
+
+== 动态数组 STACK/STACK_OF == 
+利用STACK_OF宏可以快速实现一个自动增长的堆栈，由于堆栈可以作为一个数组来使用，
+
+所以OpenSSL中很多地方都使用了STACK_OF宏来实现大小不固定的数组。
+
+由STACK_OF宏定义的堆栈可以对应的sk_相关函数进行操作，例如：
+<source lang="c">
+struct X509_name_st
+	{
+	STACK_OF(X509_NAME_ENTRY) *entries;
+	int modified;	/* true if 'bytes' needs to be built */
+#ifndef OPENSSL_NO_BUFFER
+	BUF_MEM *bytes;
+#else
+	char *bytes;
+#endif
+	unsigned long hash; /* Keep the hash around for lookups */
+	} /* X509_NAME */;
+</source>
+上面结构中，利用STACK_OF宏实现了动态增长的entries数组，为了操作这个数组，需要用到以下函数：
+<source lang="c">
+sk_X509_NAME_ENTRY_new	构造数组
+sk_X509_NAME_ENTRY_free	释放数组
+sk_X509_NAME_ENTRY_push	以堆栈方式向数组中添加元素
+sk_X509_NAME_ENTRY_pop	以堆栈方式从数组中取得元素
+sk_X509_NAME_ENTRY_num	计算数组的元素个数
+sk_X509_NAME_ENTRY_value	获取指定位置的数组元素
+</source>
+这些函数实际上是为了使用方便而编写的宏，实际上对应到如SKM_sk_系列函数，如：
+<source lang="c">
+#define sk_X509_NAME_ENTRY_new(st) SKM_sk_new(X509_NAME_ENTRY, (st))
+</source>
+在OpenSSL中，比较重要的结构都定义了sk_XXX_系列宏。
+
+
+== ASN.1转换函数 以i,d,a为前缀的特殊命名函数 ==
+i表示OpenSSL内部结构
+d表示DER编码的内存缓冲区
+a表示ASN.1相关结构
+
+OpenSSL中实现了大量类似i2d_xxx的函数，用于上述三种结构的相互转换。为了定义的方便，
+很多这类函数是通过宏来定义的（因此可能在OpenSSL源代码中不到明确的函数声明）。
+
+* 某些传入二重指针的函数
+传入二重指针，是为了在函数内部分配内存，并返回给调用者，
+
+OpenSSL中使用最多的传入二重指针的函数可能就是i2d_X509了，
+
+这个函数将OpenSSL内部的X509结构转换到一个DER编码的缓冲区，其使用可能如下：
+<source lang="c">
+X509 *pX509 = …;
+int n = 0;
+char *pBuf = NULL;
+
+n = i2d_X509( pX509, &pBuf );
+
+…
+OPENSSL_free(pBuf);
+</source>
+此时i2d_X509函数内部将为pBuf分配内存，函数执行成功时其返回值就是分配的内存大小。
+
+对于这样分配的内存，需要使用OPENSSL_free函数进行释放。
+
+注意这种内部分配的方法只有在pBuf的值为NULL的情况下才有效。
+
+同时，i2d_X509还提供了一种由调用者分配内存的使用方法，其实现类似很多Win32 SDK的函数，
+
+即两次调用，第一次返回需要分配的长度，第二次再返回实际的值。如：
+<source lang="c">
+X509 *pX509 = …;
+int n = 0;
+char *pBuf = NULL;
+
+n = i2d_X509( pX509, NULL );
+pBuf = (char *)OPENSSL_malloc( n );
+
+i2d_X509( pX509, &pBuf );
+
+…
+OPENSSL_free(pBuf);
+</source>
+
+
+----
+[[Category:OpenSSL-DEV]]
