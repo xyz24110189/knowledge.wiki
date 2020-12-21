@@ -5,4 +5,7 @@
     * [OpenSSL:算法调用](https://github.com/xyz24110189/knowledge/wiki/OpenSSL:算法调用)
   * Boost 相关
     * [Boost  编译](https://github.com/xyz24110189/knowledge/wiki/boost-%E7%BC%96%E8%AF%91)
+  * 软件开发文档汇总
+    * [软件工程常用文档](https://github.com/xyz24110189/software-engineering-document)
+    * [标准的软件开发文档](https://github.com/xyz24110189/development-document)
 
